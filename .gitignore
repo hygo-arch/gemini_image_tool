@@ -1,0 +1,13 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# local runtime / personal outputs
+generated_images/
+generation_records.csv
+app_state.json
