@@ -5,41 +5,42 @@ Run with: ``python app.py``
 
 from __future__ import annotations
 
+import os
 
-def _patch_gradio_client_bool_schema() -> None:
-    """Workaround for gradio_client 1.3.0 bug:
-    ``get_type({})`` is called with a bool when JSON schema's
-    ``additionalProperties`` is ``True``/``False`` (pydantic 2 emits these).
-    Without this patch the GET ``/info`` endpoint logs a noisy traceback.
+
+def _load_local_env() -> None:
+    """Load KEY=VALUE pairs from a local .env file if present.
+
+    Existing environment variables win, so an exported GEMINI_API_KEY is kept.
     """
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(env_path):
+        return
     try:
-        from gradio_client import utils as gc_utils
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
     except Exception:
         return
-
-    original_get_type = gc_utils.get_type
-
-    def safe_get_type(schema):
-        if not isinstance(schema, dict):
-            return "any"
-        return original_get_type(schema)
-
-    original_to_python = gc_utils._json_schema_to_python_type
-
-    def safe_to_python(schema, defs):
-        if not isinstance(schema, dict):
-            return "Any"
-        return original_to_python(schema, defs)
-
-    gc_utils.get_type = safe_get_type
-    gc_utils._json_schema_to_python_type = safe_to_python
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip("'").strip('"')
+        if key and key not in os.environ:
+            os.environ[key] = value
 
 
-_patch_gradio_client_bool_schema()
+_load_local_env()
 
-from ui import build_demo  # noqa: E402  (import after patching)
+from ui import STUDIO_CSS_PATH, build_demo, studio_theme  # noqa: E402
 
 
 if __name__ == "__main__":
-    # queue() 是 generator/Progress 流式输出的前置条件（Gradio 3.x/4.x 都要求）
-    build_demo().queue().launch()
+    # queue() 是 generator/Progress 流式输出的前置条件
+    build_demo().queue().launch(
+        theme=studio_theme(),
+        css_paths=STUDIO_CSS_PATH,
+        footer_links=["settings"],
+    )

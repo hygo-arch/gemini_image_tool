@@ -64,16 +64,23 @@ def update_state(**kwargs: Any) -> dict:
 # --------------------------------------------------------------------------- #
 # Last model / aspect ratio
 # --------------------------------------------------------------------------- #
+def _normalize_model_name(model: str) -> str:
+    name = (model or "").strip()
+    if name.startswith("models/"):
+        name = name[len("models/") :]
+    return name
+
+
 def get_last_model(default: str) -> str:
     state = load_app_state()
     model = state.get("last_model")
     if isinstance(model, str) and model.strip():
-        return model.strip()
+        return _normalize_model_name(model) or default
     return default
 
 
 def save_last_model(model: str) -> None:
-    model = (model or "").strip()
+    model = _normalize_model_name(model)
     if not model:
         return
     update_state(last_model=model)
@@ -94,6 +101,54 @@ def save_last_aspect_ratio(
     if ar not in allowed:
         ar = default
     update_state(last_aspect_ratio=ar)
+
+
+def get_last_image_size(allowed: Iterable[str], default: str) -> str:
+    state = load_app_state()
+    size = state.get("last_image_size")
+    if isinstance(size, str) and size in allowed:
+        return size
+    return default
+
+
+def save_last_image_size(image_size: str, allowed: Iterable[str], default: str) -> None:
+    size = (image_size or "").strip()
+    if size not in allowed:
+        size = default
+    update_state(last_image_size=size)
+
+
+def get_last_output_dir(default: str) -> str:
+    state = load_app_state()
+    output_dir = state.get("last_output_dir")
+    if isinstance(output_dir, str) and output_dir.strip():
+        return output_dir.strip()
+    return default
+
+
+def save_last_output_dir(output_dir: str) -> None:
+    output_dir = (output_dir or "").strip()
+    if not output_dir:
+        return
+    update_state(last_output_dir=output_dir)
+
+
+def get_last_image_count(default: int, minimum: int = 1, maximum: int = 20) -> int:
+    state = load_app_state()
+    raw = state.get("last_image_count")
+    try:
+        count = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(maximum, count))
+
+
+def save_last_image_count(image_count: int) -> None:
+    try:
+        count = int(image_count)
+    except (TypeError, ValueError):
+        return
+    update_state(last_image_count=count)
 
 
 # --------------------------------------------------------------------------- #
@@ -222,8 +277,28 @@ CSV_FIELDS = [
     "parallel_workers",
     "reference_count",
     "aspect_ratio",
+    "image_size",
+    "provider",
     "request_elapsed_sec",
 ]
+
+_OLD_CSV_FIELDS_13 = [
+    "timestamp",
+    "model",
+    "prompt",
+    "output_dir",
+    "file_path",
+    "file_name",
+    "image_index",
+    "saved_count",
+    "requested_count",
+    "parallel_mode",
+    "parallel_workers",
+    "reference_count",
+    "request_elapsed_sec",
+]
+_OLD_CSV_FIELDS_14 = _OLD_CSV_FIELDS_13[:-1] + ["aspect_ratio", "request_elapsed_sec"]
+_OLD_CSV_FIELDS_15 = _OLD_CSV_FIELDS_14[:-1] + ["image_size", "request_elapsed_sec"]
 
 _csv_lock = threading.Lock()
 
@@ -240,11 +315,14 @@ def append_generation_records(
     parallel_workers: int,
     reference_count: int,
     aspect_ratio: str,
+    image_size: str,
     request_elapsed_sec: float,
+    provider: str = "",
 ) -> None:
     if not saved_paths:
         return
     with _csv_lock:
+        _migrate_generation_records_locked()
         has_header = os.path.exists(RECORDS_CSV)
         with open(RECORDS_CSV, "a", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
@@ -267,6 +345,47 @@ def append_generation_records(
                         "parallel_workers": parallel_workers,
                         "reference_count": reference_count,
                         "aspect_ratio": aspect_ratio,
+                        "image_size": image_size,
+                        "provider": provider,
                         "request_elapsed_sec": f"{request_elapsed_sec:.3f}",
                     }
                 )
+
+
+def _row_to_record(header: List[str], row: List[str]) -> dict:
+    data: dict = {}
+    if header == CSV_FIELDS and len(row) == len(CSV_FIELDS):
+        data = dict(zip(CSV_FIELDS, row))
+    elif len(row) == 13:
+        data = dict(zip(_OLD_CSV_FIELDS_13, row))
+    elif len(row) == 14 and "image_size" not in header:
+        data = dict(zip(_OLD_CSV_FIELDS_14, row))
+    elif len(row) == 15 and "provider" not in header:
+        data = dict(zip(_OLD_CSV_FIELDS_15, row))
+    else:
+        data = dict(zip(header, row))
+    return {field: data.get(field, "") for field in CSV_FIELDS}
+
+
+def _migrate_generation_records_locked() -> None:
+    if not os.path.exists(RECORDS_CSV):
+        return
+    with open(RECORDS_CSV, "r", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return
+    header = rows[0]
+    needs_rewrite = header != CSV_FIELDS or any(
+        len(row) != len(CSV_FIELDS) for row in rows[1:]
+    )
+    if not needs_rewrite:
+        return
+    tmp_path = RECORDS_CSV + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CSV_FIELDS)
+        writer.writeheader()
+        for row in rows[1:]:
+            if not row:
+                continue
+            writer.writerow(_row_to_record(header, row))
+    os.replace(tmp_path, RECORDS_CSV)
